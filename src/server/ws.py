@@ -56,6 +56,7 @@ class WebsocketServer:
             task = asyncio.create_task(self._task(connection))
             logger.info(f"A new task created for connection {address}")
             self._tasks.append(task)
+            self._cleanup_completed_tasks()
 
     async def _task(self, connection: socket):
         host, port = connection.getpeername()
@@ -74,12 +75,30 @@ class WebsocketServer:
             connection.close()
             logger.info(f"Close the connection {host, port}")
 
+    def _cleanup_completed_tasks(self):
+        done_tasks = [t for t in self._tasks if t.done()]
+        for task in done_tasks:
+            exc = task.exception()
+            if exc is not None:
+                logger.error(f"Unhandled exception in background task: {exc}")
+            self._tasks.remove(task)
+
     async def close_tasks(self):
-        waiters = [asyncio.wait_for(task, 2) for task in self._tasks]
         logger.info("Start to close all task after user close the connection")
-        for task in waiters:
+        for task in self._tasks:
+            task.cancel()
+        if self._tasks:
+            _, pending = await asyncio.wait(self._tasks, timeout=5)
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.wait(pending, timeout=1)
+        for task in self._tasks:
             try:
                 await task
+            except asyncio.exceptions.CancelledError:
+                pass
             except asyncio.exceptions.TimeoutError:
                 pass
+        self._tasks.clear()
         logger.info("Finish close all tasks")
